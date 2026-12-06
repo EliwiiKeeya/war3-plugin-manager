@@ -1,0 +1,32 @@
+[package]
+name = "war3-plugin-manager"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.77"
+description = "魔兽争霸 III 插件管理器"
+license = "GPL-3.0-only"
+build = "build.rs"
+
+[[bin]]
+name = "War3PluginManager"
+path = "src/main.rs"
+
+[dependencies]
+native-windows-gui = { version = "1.0.13", default-features = false, features = ["list-view", "listbox", "file-dialog", "timer", "textbox", "menu", "flexbox", "dynamic_layout", "status-bar"] }
+winreg = "0.52"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+winapi = { version = "0.3", features = ["shellapi", "tlhelp32", "processthreadsapi", "handleapi", "winnt", "winbase", "minwindef", "winerror", "winuser", "sysinfoapi", "minwinbase", "commctrl", "fileapi", "synchapi", "errhandlingapi", "libloaderapi"] }
+
+# unicode-segmentation 1.13.0+ 要求 rustc 1.85，锁定到兼容 1.77 的版本
+unicode-segmentation = "=1.12.0"
+
+[build-dependencies]
+winres = "0.1.12"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

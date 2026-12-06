@@ -1,0 +1,47 @@
+# 本地方案与草稿（不进版本库）
+.plan/
+
+# ---- Rust ----
+/target/
+**/*.rs.bk
+
+# ---- C/C++ / Visual Studio ----
+/build/
+/out/
+/.vs/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.tlog
+Debug/
+Release/
+x64/
+x86/
+
+# ---- 产物 ----
+/dist/
+/bin/
+/*.exe
+*.exp
+*.lib
+
+# ---- Node.js ----
+/node_modules/
+package-lock.json
+.package-lock.json
+
+# ---- 工具与会话缓存（用户级，不进版本库） ----
+.cargo/
+.opencode/
+.screenshots/
+.security/
+.codeartsdoer/
+.trae/
+
+# ---- 系统 ----
+Thumbs.db
+Desktop.ini
+.DS_Store
+opencode.json

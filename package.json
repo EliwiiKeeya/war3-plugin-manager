@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@crystalfluxay/opencode-rate-limiter": "^0.1.2"
+  }
+}

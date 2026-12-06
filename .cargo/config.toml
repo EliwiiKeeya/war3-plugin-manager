@@ -1,0 +1,7 @@
+# Win7 兼容：32 位目标，32/64 位系统都能跑
+[build]
+target = "i686-pc-windows-msvc"
+
+# 静态链接 CRT，Win7 无需安装 VC++ 运行库
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
