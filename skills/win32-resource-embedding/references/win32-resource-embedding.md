@@ -66,6 +66,52 @@ ls target/i686-pc-windows-msvc/release/build/your-crate-*/out/
 | cvtres.exe not found | 使用了不存在的 Windows Kits 路径 | 改用 Visual Studio 安装路径下的 cvtres.exe |
 | LNK1561 入口点缺失 | 链接了 .res 而非 .obj | 使用 cvtres 转换后链接 .obj |
 | 运行时 TaskDialogIndirect 入口点缺失 | 清单未生效，Comctl32 v6 未激活 | 确保清单正确嵌入且资源目录非空 |
+| 运行时 `GetWindowSubclass` 入口点缺失，exe 无 `.rsrc` | 新增 `[lib]` 后 winres 的 `cargo:rustc-link-lib=dylib=resource` 只作用于 lib，bin 未链接资源 | `main.rs` 引用库目标传播链接指令，或经用户同意后给 bin 显式传资源链接参数 |
+
+## 多目标（`[lib]` + bin）资源链接回归
+
+### 现象与根因
+
+`Cargo.toml` 同时存在 `[lib]` 和 bin 目标时，`build.rs` 中 winres 的 `cargo:rustc-link-lib=dylib=resource` 只作用于库目标。若 `main.rs` 仍用 `mod ...` 重复声明模块而不引用库目标，bin 的 rustc 命令只有 `-L native=<out>`、没有资源链接参数，链接出的 exe 就没有 `.rsrc` 节，应用清单和版本信息一起丢失。
+
+缺少 Common-Controls v6 清单时进程加载 comctl32 v5，启动即报：
+
+```text
+无法定位程序输入点 GetWindowSubclass 于动态链接库 ...\War3PluginManager.exe 上
+```
+
+这是清单/资源未嵌入的问题，不是状态栏子类化 API 选择的问题。`native-windows-gui` 自身会静态导入 `GetWindowSubclass`、`SetWindowSubclass`、`DefSubclassProc`、`RemoveWindowSubclass`，改成 `SetWindowLongPtrW` 不会移除这些导入。
+
+### 解决方式
+
+1. 首选（不改 `build.rs`）：在 `src/main.rs` 引用库目标，让库目标携带的原生链接指令随 rlib 传播到二进制：
+
+```rust
+use war3_plugin_manager as _;
+```
+
+2. 仅在用户明确要求修改 `build.rs` 时，给 bin 显式传资源链接参数，例如：
+
+```rust
+println!("cargo:rustc-link-arg-bin=War3PluginManager={}", obj_path.display());
+```
+
+不要通过删除 `[lib]` 目标来绕过；`test/` 集成测试依赖库目标。
+
+### 排查顺序
+
+1. `dumpbin /HEADERS <exe>` 看 `.rsrc` 节与 Resource Directory；或 `mt.exe -inputresource:<exe>;#1 -out:manifest.xml` 提取清单。资源缺失时不要先改 Win32 API 或子类化方式。
+2. `cargo build -v` 查看 bin 的 rustc 命令：只有 `-L native=...out` 而没有资源链接参数即可确认。
+3. 撤销/revert 后若 `cargo build` 显示 fresh 但 exe 仍含旧 API 字符串，说明源码 mtime 早于构建缓存；更新源码 mtime 或 `cargo clean -p war3-plugin-manager -r` 后重建。
+4. 用真实 release exe 启动验证主窗口出现，`cargo test` 通过不能替代启动验证。
+
+### 开发边界
+
+- 入口点缺失先修 manifest/资源嵌入，禁止用替换 Win32 API 或子类化方式绕过。
+- 禁止删除 `[lib]` 目标来“修复”资源问题。
+- 不修改 `build.rs`、`rust-toolchain.toml`、`.cargo/config.toml`，除非用户明确要求。
+- 改动 `Cargo.toml` 目标结构后，必须重新验证 `.rsrc`、manifest 和启动。
+- 构建修复与状态栏、嗅探等业务改动分属不同提交，禁止混在一起。
 
 ## 标准修复方案：手动控制 build.rs
 
@@ -131,17 +177,20 @@ cargo test --test your_integration_test
 ## 决策树
 
 ```
-资源目录为 0？
-├─ 是 → 检查 build.rs 是否运行 → 否 → 触发重新构建 (touch build.rs)
-│                    ↓ 是
-│           检查 resource.rc 生成 → 否 → 修复 build.rs 写入逻辑
-│                    ↓ 是
-│           检查 rc.exe 执行 → 失败 → 修正参数顺序 (/fo 在前)
-│                    ↓ 成功
-│           检查 cvtres.exe → 失败 → 改用 VS 路径下的 cvtres.exe
-│                    ↓ 成功
-│           检查链接指令 → 错误 → 改用 rustc-link-arg 指向 .obj
-│                    ↓ 正确
+资源目录为 0 或 exe 无 .rsrc？
+├─ 是 → 存在 [lib] 目标且 main.rs 未引用库目标？
+│        ├─ 是 → main.rs 加 use war3_plugin_manager as _; 后重建并复验
+│        └─ 否 → 进入构建链路排查：
+│                build.rs 是否运行 → 否 → 触发重新构建 (touch build.rs)
+│                ↓ 是
+│                检查 resource.rc 生成 → 否 → 修复 build.rs 写入逻辑
+│                ↓ 是
+│                检查 rc.exe 执行 → 失败 → 修正参数顺序 (/fo 在前)
+│                ↓ 成功
+│                检查 cvtres.exe → 失败 → 改用 VS 路径下的 cvtres.exe
+│                ↓ 成功
+│                检查链接指令 → 错误 → 改用 rustc-link-arg / rustc-link-arg-bin 指向 .obj
+│                ↓ 正确
 └─ 否 → 验证清单内容 → 缺失 → 检查 resource.rc 中清单路径
                     ↓ 存在
            在 Win7 上运行测试 → 通过 → 完成
@@ -151,6 +200,7 @@ cargo test --test your_integration_test
 
 - [ ] `dumpbin /HEADERS` 显示 Resource Directory 非零
 - [ ] `.rsrc` 节存在于 PE 文件中
+- [ ] 存在 `[lib]` 目标时，bin 已正确链接资源（`main.rs` 引用库目标或 bin 显式接收资源链接参数）
 - [ ] 原始资源数据中包含 `Microsoft.Windows.Common-Controls` 版本 `6.0.0.0`
 - [ ] `cargo test` 所有集成测试通过
 - [ ] 在 Win7 SP1 x86 虚拟机/真机上运行无「入口点缺失」错误
@@ -184,6 +234,8 @@ dumpbin.exe
 ## 附录：状态栏 Owner-Draw 超链接实现（Win7 兼容）
 
 ### 问题背景
+
+> 注意：出现「无法定位程序输入点 GetWindowSubclass」时，先按「多目标（`[lib]` + bin）资源链接回归」检查 exe 是否丢失 `.rsrc`/manifest；该错误与是否使用 `SetWindowSubclass` 无关，NWG 自身仍导入这些函数。
 
 - 需要在状态栏右侧显示蓝色下划线的作者超链接（`@Eliwii_Keeya v1.0.1`）
 - 原方案使用 `SetWindowSubclass` + `DefSubclassProc` 实现 owner-draw

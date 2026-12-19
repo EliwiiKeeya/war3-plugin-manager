@@ -122,6 +122,7 @@ powershell -ExecutionPolicy Bypass -File skills\win32-resource-embedding\scripts
 | cvtres.exe not found | 使用了不存在的 Windows Kits 路径 | 改用 Visual Studio 安装路径下的 cvtres.exe |
 | LNK1561 入口点缺失 | 链接了 .res 而非 .obj | 使用 cvtres 转换后链接 .obj |
 | 运行时 TaskDialogIndirect 入口点缺失 | 清单未生效，Comctl32 v6 未激活 | 确保清单正确嵌入且资源目录非空 |
+| 运行时 `GetWindowSubclass` 入口点缺失，exe 无 `.rsrc` | 新增 `[lib]` 后 winres 的 `cargo:rustc-link-lib=dylib=resource` 只作用于 lib，bin 未链接资源 | 让 `main.rs` 引用库目标（`use war3_plugin_manager as _;`），或经用户同意后给 bin 显式传资源链接参数 |
 
 ### 核心修复链路
 
@@ -156,6 +157,32 @@ cargo test --target i686-pc-windows-msvc
 - i686 下 `SetWindowLongPtrW` 的窗口过程参数为 `i32`；先调用 `SB_SETPARTS` 分段，再用 `SBT_OWNERDRAW` 设置文本。
 
 完整代码示例与决策树见 `references/win32-resource-embedding.md`。
+
+### 多目标（`[lib]` + bin）资源链接回归
+
+新增 `[lib]` 目标后，`build.rs` 中 winres 输出的 `cargo:rustc-link-lib=dylib=resource` 只作用到库目标；若 `main.rs` 仍用 `mod ...` 重复声明模块、没有真正引用库目标，bin 的 rustc 命令只有 `-L native=<out>` 而缺少 `-l dylib=resource`，release exe 会丢失 `.rsrc`（连同应用清单与版本信息）。
+
+典型症状：exe 启动失败，提示「无法定位程序输入点 GetWindowSubclass 于动态链接库 ...War3PluginManager.exe 上」。**这不是状态栏子类化写法导致的**：`native-windows-gui` 自身会静态导入 `GetWindowSubclass`、`SetWindowSubclass`、`DefSubclassProc`、`RemoveWindowSubclass`；缺少 Common-Controls v6 清单时会加载 comctl32 v5，把 `SetWindowSubclass` 换成 `SetWindowLongPtrW` 并不能消除这些导入。
+
+解决方式（按优先级）：
+
+1. 保留 `[lib]` 与 `build.rs` 不动：在 `src/main.rs` 中引用库目标（`use war3_plugin_manager as _;`），让库目标携带的原生资源链接指令随 rlib 传播到二进制。
+2. 仅在用户明确要求修改 `build.rs` 时，才改为给 bin 单独传资源链接参数（例如 `cargo:rustc-link-arg-bin=War3PluginManager=<out>/resource.obj`），不要删除 `[lib]` 目标。
+
+排查步骤：
+
+1. 先查资源而不是 API：`dumpbin /HEADERS <exe>` 确认 `.rsrc` 节和 Resource Directory 非零，或用 `mt.exe -inputresource:<exe>;#1 -out:manifest.xml` 提取清单；资源缺失时不要先怀疑子类化或 Win7 兼容。
+2. `cargo build -v` 检查 bin 的链接参数：只有 `-L native=...out`、没有资源链接参数就是本问题。
+3. 若 exe 内容与源码不一致（撤销/revert 后 `cargo build` 显示 fresh，但 exe 仍含旧 API 字符串），先更新源码 mtime 或 `cargo clean -p war3-plugin-manager -r` 强制重建，再复测。
+4. `cargo test` 通过不能替代 release exe 启动验证：必须启动真实 exe 并确认主窗口出现。
+
+### 开发边界（构建与资源问题）
+
+- 入口点缺失先修 manifest/资源嵌入，禁止用替换 Win32 API 或子类化方式绕过。
+- 禁止删除 `[lib]` 目标来“修复”资源问题（`test/` 集成测试依赖库目标）。
+- 不修改 `build.rs`、`rust-toolchain.toml`、`.cargo/config.toml`，除非用户明确要求。
+- 改动 `Cargo.toml` 目标结构（新增/删除 lib 或 bin）后，必须重新验证 `.rsrc`、manifest 和启动。
+- 禁止把资源/构建修复与状态栏、嗅探等业务改动混在同一个提交；按任务边界拆分提交。
 
 ## Win7 VirtualBox 验证
 
