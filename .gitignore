@@ -1,5 +1,6 @@
 # 本地方案与草稿（不进版本库）
 .plan/
+.sketch/
 
 # ---- Rust ----
 /target/
@@ -32,6 +33,11 @@ x86/
 package-lock.json
 .package-lock.json
 
+# ---- Python ----
+__pycache__/
+*.pyc
+*.pyo
+
 # ---- 工具与会话缓存（用户级，不进版本库） ----
 .cargo/
 .opencode/
@@ -39,6 +45,7 @@ package-lock.json
 .security/
 .codeartsdoer/
 .trae/
+.vscode/
 
 # ---- 系统 ----
 Thumbs.db
