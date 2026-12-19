@@ -21,8 +21,27 @@ winapi = { version = "0.3", features = ["shellapi", "tlhelp32", "processthreadsa
 # unicode-segmentation 1.13.0+ 要求 rustc 1.85，锁定到兼容 1.77 的版本
 unicode-segmentation = "=1.12.0"
 
+[lib]
+name = "war3_plugin_manager"
+path = "src/lib.rs"
+
 [build-dependencies]
 winres = "0.1.12"
+
+# 集成测试依赖（不进入生产构建产物）
+[dev-dependencies]
+notify = "6"
+windows = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemServices",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Accessibility",
+] }
+
+# test/ 不是 Cargo 默认集成测试目录，需显式声明测试目标
+[[test]]
+name = "sniff_integration"
+path = "test/sniff_integration.rs"
 
 [profile.release]
 opt-level = "s"

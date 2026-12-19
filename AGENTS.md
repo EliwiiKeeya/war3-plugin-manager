@@ -99,3 +99,17 @@
 - 管理嗅探文件夹 / 文件名目前需编辑 config.json（菜单里可查看当前列表）
 - 暂不支持 zip 解压、列表间拖拽排序、预设、托盘
 
+## 集成测试与构建验证
+
+### 集成测试
+- 集成测试文件位于 `test/` 目录，通过 `cargo test --test <测试名>` 运行。
+- ST 手工用例归档在 `test/st/`，按功能类别放在对应子目录（如 `test/st/sniff/`）。
+- 测试依赖（`notify`、`windows` 等）仅声明在 `[dev-dependencies]`，不进入生产构建产物。
+- 测试只调用 `src/lib.rs` 暴露的 `pub` 接口，不依赖 `main.rs` 私有实现。
+- 测试辅助代码（窗口钩子、带超时等待等）与生产代码分离，不参与 release 构建。
+
+### Release 构建与产物隔离验证
+- 构建命令：`cargo build --release --target i686-pc-windows-msvc`
+- 生产二进制：`target/i686-pc-windows-msvc/release/War3PluginManager.exe`
+- 验证产物隔离：比较构建前后 release 目录的文件列表与修改时间，确认仅 `War3PluginManager.exe` 被更新，无测试相关二进制混入。
+- **不写死文件大小**：后续构建因依赖/代码变化大小仍会波动，仅确认文件存在且非空即可。
