@@ -492,7 +492,12 @@ pub fn run() {
     };
 
     nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE | nwg::WindowFlags::RESIZABLE)
+        .flags(
+            nwg::WindowFlags::WINDOW
+                | nwg::WindowFlags::VISIBLE
+                | nwg::WindowFlags::RESIZABLE
+                | nwg::WindowFlags::MINIMIZE_BOX,
+        )
         .accept_files(true)
         .size((window_cfg.w, window_cfg.h))
         .position((window_cfg.x, window_cfg.y))
@@ -1481,10 +1486,8 @@ fn on_event(
             apply_layout(ui);
             update_status_bar_text(ui, state);
         }
-        nwg::Event::OnWindowMinimize if handle == ui.window.handle => {
-            apply_layout(ui);
-            update_status_bar_text(ui, state);
-        }
+        // 最小化时客户区为 0×0，跳过布局；还原时由 OnResize 重新计算。
+        nwg::Event::OnWindowMinimize if handle == ui.window.handle => {}
         nwg::Event::OnMinMaxInfo => {
             if let nwg::EventData::OnMinMaxInfo(mmi) = evt_data {
                 mmi.set_min_size(MIN_WINDOW_W, MIN_WINDOW_H);

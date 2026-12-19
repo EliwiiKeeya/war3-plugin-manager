@@ -13,15 +13,15 @@ use std::ptr;
 use winapi::shared::minwindef::{BOOL, FALSE, TRUE, UINT};
 use winapi::shared::windef::HWND;
 use winapi::um::commctrl::{
-    TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDCBF_NO_BUTTON, TDCBF_YES_BUTTON,
+    TaskDialogIndirect, TASKDIALOGCONFIG, TDCBF_NO_BUTTON, TDCBF_YES_BUTTON,
     TDN_CREATED, TDF_POSITION_RELATIVE_TO_WINDOW, TDF_SIZE_TO_CONTENT,
     TDF_VERIFICATION_FLAG_CHECKED, TD_INFORMATION_ICON, TD_WARNING_ICON,
 };
 use winapi::um::processthreadsapi::GetCurrentThreadId;
 use winapi::um::winuser::{
-    AttachThreadInput, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-    SetForegroundWindow, SetWindowPos, ShowWindow, SWP_NOSIZE, SWP_NOMOVE, SWP_SHOWWINDOW,
-    SW_RESTORE, SW_SHOW, HWND_TOPMOST,
+    AttachThreadInput, BringWindowToTop, FlashWindowEx, FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG,
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowPos,
+    ShowWindow, SWP_NOSIZE, SWP_NOMOVE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, HWND_TOPMOST,
 };
 
 /// 任务对话框回调：创建时把对话框本身提到最前。
@@ -87,9 +87,47 @@ fn bring_to_front(hwnd: HWND) {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
-        // 嗅探提示由定时器/文件下载触发，属于用户输入的延续；
-        // SetForegroundWindow 失败时任务对话框仍会以 owner 窗口居中显示。
+
+        // 先附着到前台线程的输入队列，使本线程获得前台激活资格。
+        // Win7 的前台锁定会让后台进程的 SetForegroundWindow 静默失败。
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, ptr::null_mut())
+        };
+        let current_thread = GetCurrentThreadId();
+        let attached = foreground_thread != 0
+            && foreground_thread != current_thread
+            && AttachThreadInput(current_thread, foreground_thread, TRUE) != 0;
+
+        ShowWindow(hwnd, SW_SHOW);
+        BringWindowToTop(hwnd);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
         SetForegroundWindow(hwnd);
+
+        if attached {
+            AttachThreadInput(current_thread, foreground_thread, FALSE);
+        }
+
+        // 若仍无法获得前台，闪烁任务栏图标提醒用户，避免“只听到提示音却看不到窗口”。
+        if GetForegroundWindow() != hwnd {
+            let mut fi: FLASHWINFO = std::mem::zeroed();
+            fi.cbSize = std::mem::size_of::<FLASHWINFO>() as UINT;
+            fi.hwnd = hwnd;
+            fi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+            fi.uCount = 3;
+            fi.dwTimeout = 0;
+            let _ = FlashWindowEx(&mut fi);
+        }
     }
 }
 
@@ -182,7 +220,7 @@ pub fn confirm_three_buttons(
     let w_second = wide(second);
     let w_third = wide(third);
 
-    let mut flags: u32 = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
+    let flags: u32 = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
 
     // 自定义按钮：ID 1001/1002/1003。
     let buttons: [winapi::um::commctrl::TASKDIALOG_BUTTON; 3] = [
