@@ -84,6 +84,7 @@
 | `ignored_sources` | 已忽略的嗅探源（嗅探询问选「否」后不再提示） |
 | `sniff_names` | 嗅探文件名匹配（glob），默认 `ASI MIX PKG` |
 | `ask_on_sniff` | 嗅探到新插件时是否自动弹窗询问，默认 `true` |
+| `auto_sniff` | 是否启用自动嗅探插件（监听下载目录并自动扫描），默认 `true`；关闭后仍可手动「工具 → 嗅探插件」 |
 | `manage_dll` | 是否把 `.dll` 也当作插件管理，默认 `false` |
 | `run_dialog_enabled` | 是否在“运行”对话框中启用 w3p，默认 `false` |
 | `delete_source_after_install` | 安装后是否把源文件移入回收站，默认 `true` |

@@ -110,6 +110,20 @@ fn modified_unix(path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+/// 移除忽略名单中已不存在的路径（文件被删除、移动或重命名）。
+///
+/// 忽略名单按完整路径记录。若路径已被删除/移走/改名，但记录仍保留，
+/// 之后同名文件写入同一路径时会被误认为已忽略而无法再次嗅探。
+/// 返回是否发生变更，调用方负责保存配置。
+pub fn prune_ignored_sources(config: &mut Config) -> bool {
+    let before = config.ignored_sources.len();
+    config.ignored_sources.retain(|raw| {
+        let path = raw.trim();
+        !path.is_empty() && Path::new(path).exists()
+    });
+    config.ignored_sources.len() != before
+}
+
 /// 扫描嗅探目录里晚于 `since` 的插件文件。
 pub fn scan(config: &Config, root: &Path, since: i64) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
@@ -222,6 +236,7 @@ mod tests {
             ignored_sources: Vec::new(),
             sniff_names: vec!["asi".to_string(), "mix".to_string()],
             ask_on_sniff: true,
+            auto_sniff: true,
             delete_source_after_install: true,
             run_dialog_enabled: false,
             last_scan_at: None,
@@ -279,6 +294,27 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&game).ok();
+    }
+
+    #[test]
+    fn prunes_missing_ignored_sources() {
+        let dir = temp_dir("ignored-prune");
+        let keep = dir.join("keep.asi");
+        let gone = dir.join("gone.asi");
+        write_at(&keep, b"x", SystemTime::now());
+
+        let mut c = cfg(&dir);
+        c.ignored_sources = vec![
+            keep.to_string_lossy().to_string(),
+            gone.to_string_lossy().to_string(),
+            "   ".to_string(),
+        ];
+
+        assert!(prune_ignored_sources(&mut c));
+        assert_eq!(c.ignored_sources, vec![keep.to_string_lossy().to_string()]);
+        assert!(!prune_ignored_sources(&mut c));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

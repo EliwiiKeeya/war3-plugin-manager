@@ -106,8 +106,6 @@ struct AppState {
     auto_review_paused: bool,
     /// 已提示过的候选（路径 + 修改时间），避免扫描窗口重叠导致重复弹窗。
     notified: Vec<(PathBuf, i64)>,
-    /// 首次观察到、等待大小稳定的下载文件（路径, 大小, 修改时间, 观察时刻）。
-    observed: Vec<(PathBuf, u64, i64, std::time::Instant)>,
 }
 
 impl AppState {
@@ -132,7 +130,6 @@ impl AppState {
             first_run_pending: false,
             auto_review_paused: false,
             notified: Vec::new(),
-            observed: Vec::new(),
         }
     }
 
@@ -150,7 +147,20 @@ impl AppState {
         self.disabled = disabled;
     }
 
+    /// 清理忽略名单中已不存在（文件被删除、移动或重命名）的路径。
+    /// 否则同名新文件写入原路径时仍会被 ignored_sources 过滤，无法再次嗅探。
+    fn prune_stale_ignored(&mut self) {
+        if !watcher::prune_ignored_sources(&mut self.config) {
+            return;
+        }
+        // 已消失路径的去重记录一并清掉，保证同名文件重新出现时能再次进入 pending。
+        self.notified.retain(|(p, _)| p.exists());
+        let _ = self.config.save();
+    }
+
     fn poll(&mut self) -> usize {
+        // 文件删除/移动/重命名后先清理失效的忽略记录，再扫描新文件。
+        self.prune_stale_ignored();
         let now = config::now_unix();
         // 回拨 3 秒，避免文件修改时间的秒级取整漏掉“同一秒内下载完成”的文件；
         // 重复发现由 pending 去重 + notified 记录过滤。
@@ -167,7 +177,9 @@ impl AppState {
                 continue;
             }
 
-            // 文件一被发现即加入待安装，不再等待大小稳定，避免延迟导致窗口不弹出。
+            // 直接加入待安装：现代下载器下载未完成时使用临时扩展名
+            //（.crdownload/.tmp/.part/.downloading），完成后原子改名为目标扩展名。
+            // 扩展名过滤已在 watcher::scan 中完成，此处无需额外 400ms 稳定性检查。
             if !self.pending.iter().any(|p| p.path == c.path) {
                 self.pending.push(c.clone());
                 log::append(&format!("发现新插件：{}", c.path.display()));
@@ -214,32 +226,10 @@ impl AppState {
         self.root_fs.start(dirs);
     }
 
-    /// 把已观察到且大小稳定的文件提升到待安装队列。
-    /// 手动触发嗅探前调用，避免“第一次点击没有候选，第二次才有”的问题。
+    /// 兼容旧逻辑保留：poll() 已不再使用 observed 机制（直接依赖扩展名过滤），
+    /// 此函数保留为空实现，避免手动嗅探调用报错。
     fn promote_observed_to_pending(&mut self) {
-        let poll_now = std::time::Instant::now();
-        let mut promoted = Vec::new();
-        let mut remaining = Vec::new();
-        for (path, size, modified, observed_at) in self.observed.drain(..) {
-            if poll_now.duration_since(observed_at).as_millis() >= 400 {
-                if !self.pending.iter().any(|p| p.path == path) {
-                    promoted.push(Candidate {
-                        path: path.clone(),
-                        source: String::new(),
-                        size,
-                        modified,
-                    });
-                    log::append(&format!("发现新插件：{}", path.display()));
-                }
-                self.notified.push((path, modified));
-            } else {
-                remaining.push((path, size, modified, observed_at));
-            }
-        }
-        self.observed = remaining;
-        if !promoted.is_empty() {
-            self.auto_review_paused = false;
-        }
+        // no-op: poll() 直接把符合扩展名的文件加入 pending
     }
 }
 
@@ -269,6 +259,7 @@ struct Ui {
     mi_run_dialog: nwg::MenuItem,
     // 顶部菜单栏：选项(O)
     options_menu: nwg::Menu,
+    mi_auto_sniff: nwg::MenuItem,
     mi_ask_on_sniff: nwg::MenuItem,
     mi_sep_options: nwg::MenuSeparator,
     mi_sniff_names: nwg::MenuItem,
@@ -372,9 +363,9 @@ pub fn run() {
     state.borrow_mut().reload();
 
     // 菜单栏勾选项的初始值来自配置，构建菜单时读一次。
-    let ask_on_sniff = {
+    let (auto_sniff, ask_on_sniff) = {
         let st = state.borrow();
-        st.config.ask_on_sniff
+        (st.config.auto_sniff, st.config.ask_on_sniff)
     };
 
     // #20 首次启动且没有有效魔兽目录：扫描各盘符常见安装位置并询问。
@@ -417,6 +408,7 @@ pub fn run() {
         mi_open_log: nwg::MenuItem::default(),
         mi_run_dialog: nwg::MenuItem::default(),
         options_menu: nwg::Menu::default(),
+        mi_auto_sniff: nwg::MenuItem::default(),
         mi_ask_on_sniff: nwg::MenuItem::default(),
         mi_sep_options: nwg::MenuSeparator::default(),
         mi_sniff_names: nwg::MenuItem::default(),
@@ -597,6 +589,12 @@ pub fn run() {
         .parent(&ui.window)
         .build(&mut ui.options_menu)
         .expect("创建菜单失败");
+    nwg::MenuItem::builder()
+        .text("自动嗅探插件")
+        .check(auto_sniff)
+        .parent(&ui.options_menu)
+        .build(&mut ui.mi_auto_sniff)
+        .expect("创建菜单项失败");
     nwg::MenuItem::builder()
         .text("嗅探到新插件时询问")
         .check(ask_on_sniff)
@@ -1557,14 +1555,13 @@ fn on_event(
             delete_selected(ui, state, false, DeleteScope::Active)
         }
         // 顶部菜单栏 - 工具(T)
-        // 无待安装时=手动全量嗅探；有待安装时=查看。
+        // 无待安装时=手动全量嗅探；有待安装时=先补扫描再查看。
         nwg::Event::OnMenuItemSelected if handle == ui.mi_sniff.handle => {
             let mut st = state.borrow_mut();
-            // 先把已观察稳定的文件提升到待安装，避免“第一次点击无候选，第二次才有”。
-            st.promote_observed_to_pending();
+            // 始终先补扫描，捡起心跳尚未捡起的新文件。
+            st.last_scan = 0;
+            st.poll();
             if st.pending.is_empty() {
-                st.last_scan = 0;
-                st.poll();
                 st.status = "已重新嗅探".to_string();
                 drop(st);
                 refresh_ui(ui, &state.borrow());
@@ -1612,6 +1609,22 @@ fn on_event(
             }
         }
         // 顶部菜单栏 - 选项(O)
+        nwg::Event::OnMenuItemSelected if handle == ui.mi_auto_sniff.handle => {
+            let new_val;
+            {
+                let mut st = state.borrow_mut();
+                st.config.auto_sniff = !st.config.auto_sniff;
+                let _ = st.config.save();
+                new_val = st.config.auto_sniff;
+            }
+            ui.mi_auto_sniff.set_checked(new_val);
+            log::append(if new_val {
+                "已开启自动嗅探"
+            } else {
+                "已关闭自动嗅探（仍可通过「工具 → 嗅探插件」手动嗅探）"
+            });
+            refresh_log(ui);
+        }
         nwg::Event::OnMenuItemSelected if handle == ui.mi_ask_on_sniff.handle => {
             let new_val;
             {
@@ -2064,30 +2077,26 @@ fn handle_accel(vk: u32, ui: &Ui, state: &Rc<RefCell<AppState>>) {
     }
 }
 
-/// 嗅探到新插件且配置开启询问时，自动弹出 review；用 reviewing 锁防止定时器连弹。
+/// 嗅探到新插件且开启自动嗅探与询问时，自动弹出 review。
+/// 重入保护由 `review_pending` 的 `reviewing` 锁统一负责。
 fn maybe_auto_review(ui: &Ui, state: &Rc<RefCell<AppState>>) {
-    let (ask, has_pending, paused) = {
+    let (auto_sniff, ask, has_pending, paused) = {
         let st = state.borrow();
         (
+            st.config.auto_sniff,
             st.config.ask_on_sniff,
             !st.pending.is_empty(),
             st.auto_review_paused,
         )
     };
-    if !ask || !has_pending || paused {
+    if !auto_sniff || !ask || !has_pending || paused {
         return;
     }
     // 游戏运行中不自动弹窗打断；等游戏关闭后再提示（不额外弹警告框）。
     if detect::is_game_running() {
         return;
     }
-    if state.borrow().reviewing {
-        return;
-    }
-    state.borrow_mut().reviewing = true;
     review_pending(ui, state);
-    state.borrow_mut().reviewing = false;
-    refresh_ui(ui, &state.borrow());
 }
 
 /// 250ms 心跳：
@@ -2102,23 +2111,24 @@ fn on_heartbeat(ui: &Ui, state: &Rc<RefCell<AppState>>) {
         first_run_detect(ui, state);
     }
     let now = config::now_unix();
-    let (watch_dirty, need_fallback, need_root_refresh, has_observed, root_dirty) = {
+    let (watch_dirty, need_fallback, need_root_refresh, root_dirty) = {
         let st = state.borrow();
         (
             st.fs.take_dirty(),
             now - st.last_scan >= 4,
             now - st.last_root_refresh >= 4,
-            !st.observed.is_empty(),
             st.root_fs.take_dirty(),
         )
     };
 
-    if watch_dirty || need_fallback || has_observed {
-        {
-            let mut st = state.borrow_mut();
+    if watch_dirty || need_fallback {
+        let mut st = state.borrow_mut();
+        if st.config.auto_sniff {
             st.poll();
+        } else if watch_dirty {
+            // 关闭自动嗅探时仍响应目录删除/重命名事件，清理失效的忽略记录。
+            st.prune_stale_ignored();
         }
-        
     }
 
     let refresh_requested = state.borrow().refresh_requested;
@@ -2594,7 +2604,26 @@ fn install_files(ui: &Ui, state: &Rc<RefCell<AppState>>, files: &[String]) {
     nwg::modal_info_message(&ui.window, "安装结果", &message);
 }
 
+/// 弹出嗅探询问框并处理候选。
+///
+/// 带 `reviewing` 重入锁：模态对话框的消息循环里定时器仍会触发心跳，
+/// 若自动嗅探与手动嗅探同时进入，没有锁会叠加弹出两遍相同询问框。
 fn review_pending(ui: &Ui, state: &Rc<RefCell<AppState>>) {
+    if state.borrow().reviewing {
+        return;
+    }
+    state.borrow_mut().reviewing = true;
+    struct ReviewGuard(Rc<RefCell<AppState>>);
+    impl Drop for ReviewGuard {
+        fn drop(&mut self) {
+            self.0.borrow_mut().reviewing = false;
+        }
+    }
+    let _guard = ReviewGuard(Rc::clone(state));
+    review_pending_inner(ui, state);
+}
+
+fn review_pending_inner(ui: &Ui, state: &Rc<RefCell<AppState>>) {
     let pending = state.borrow().pending.clone();
     if pending.is_empty() {
         nwg::modal_info_message(&ui.window, "没有新插件", "当前没有待安装的插件。");

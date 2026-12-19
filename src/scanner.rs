@@ -239,6 +239,7 @@ mod tests {
             ignored_sources: Vec::new(),
             sniff_names: vec!["asi".to_string(), "mix".to_string()],
             ask_on_sniff: true,
+            auto_sniff: true,
             delete_source_after_install: true,
             run_dialog_enabled: false,
             last_scan_at: None,

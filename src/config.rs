@@ -47,6 +47,9 @@ pub struct Config {
     /// 嗅探到新插件后是否弹窗询问
     #[serde(default = "default_true")]
     pub ask_on_sniff: bool,
+    /// 是否启用自动嗅探插件（监听下载目录并自动扫描）
+    #[serde(default = "default_true")]
+    pub auto_sniff: bool,
     /// 安装后删除源文件（走回收站）
     #[serde(default = "default_true")]
     pub delete_source_after_install: bool,
@@ -100,6 +103,7 @@ impl Default for Config {
             ignored_sources: Vec::new(),
             sniff_names: default_sniff_names(),
             ask_on_sniff: true,
+            auto_sniff: true,
             delete_source_after_install: true,
             run_dialog_enabled: false,
             last_scan_at: None,
