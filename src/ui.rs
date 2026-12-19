@@ -16,30 +16,32 @@ use native_windows_gui as nwg;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, Ordering};
 use winapi::shared::minwindef::{LPARAM, UINT, WPARAM};
-use winapi::shared::windef::{HBRUSH, HDC, HGDIOBJ, HFONT, HMONITOR, HWND, POINT, RECT, SIZE};
+use winapi::shared::windef::{HDC, HGDIOBJ, HFONT, HMONITOR, HWND, POINT, RECT, SIZE};
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 use winapi::um::commctrl::{
-    DefSubclassProc, LVM_ENSUREVISIBLE, LVM_GETHEADER, LVM_GETITEMRECT, LVIR_LABEL, SB_GETRECT,
-    SB_SETPARTS, SB_SETTEXTW, SBT_NOBORDERS, SBT_OWNERDRAW, SetWindowSubclass,
+    LVM_ENSUREVISIBLE, LVM_GETHEADER, LVM_GETITEMRECT, LVIR_LABEL, SB_GETRECT,
+    SB_SETPARTS, SB_SETTEXTW, SBT_NOBORDERS, SBT_OWNERDRAW,
 };
 use winapi::um::libloaderapi::{GetModuleHandleW, LoadLibraryW};
 use winapi::um::shellapi::ShellExecuteW;
 use winapi::um::wingdi::{
-    CreateFontW, CreateSolidBrush, GetDeviceCaps, GetTextExtentPoint32W, SelectObject,
+    CreateFontW, GetDeviceCaps, GetTextExtentPoint32W, SelectObject,
     SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
     DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, LOGPIXELSX, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use winapi::um::winuser::{
     CreateWindowExW, DrawTextW, EnumDisplayMonitors, FillRect, GetCursorPos, GetMonitorInfoW,
     GetSystemMetrics, GetSysColorBrush, MoveWindow, ReleaseDC, ScreenToClient, SendMessageW,
+    SetWindowLongPtrW,
     COLOR_BTNFACE, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, GetDC,
     GetFocus, MONITORINFO, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_SHOWNORMAL, VK_ESCAPE,
     VK_RETURN,
     WM_DRAWITEM, WM_GETFONT, WM_SETFONT, WM_SETTEXT, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
     ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_READONLY, WS_VISIBLE, WS_VSCROLL,
+    GWLP_WNDPROC,
 };
 use std::ptr::null_mut;
 
@@ -156,9 +158,6 @@ impl AppState {
         let found = watcher::scan(&self.config, &self.root, since);
         let had_new = !found.is_empty();
 
-        // #18 下载中的文件会持续改变大小。首次看到时先记录，等下一次扫描大小不变
-        // （写入/改名完成）后再加入待安装，避免对 .crdownload/.tmp 中间态弹窗。
-        let poll_now = std::time::Instant::now();
         for c in found {
             let already_notified = self
                 .notified
@@ -168,36 +167,15 @@ impl AppState {
                 continue;
             }
 
-            if let Some(pos) = self
-                .observed
-                .iter()
-                .position(|(p, _, _, _)| p == &c.path)
-            {
-                let changed = self.observed[pos].1 != c.size
-                    || self.observed[pos].2 != c.modified;
-                if changed {
-                    // 文件仍在写入：更新大小/时间，并重新开始计时。
-                    self.observed[pos].1 = c.size;
-                    self.observed[pos].2 = c.modified;
-                    self.observed[pos].3 = poll_now;
-                } else if poll_now.duration_since(self.observed[pos].3).as_millis() >= 400 {
-                    // 大小与修改时间连续 400ms 未变，视为下载完成。
-                    if !self.pending.iter().any(|p| p.path == c.path) {
-                        self.pending.push(c.clone());
-                        log::append(&format!("发现新插件：{}", c.path.display()));
-                        // 出现新候选，恢复自动询问（此前可能被用户取消暂停）。
-                        self.auto_review_paused = false;
-                    }
-                    self.notified.push((c.path.clone(), c.modified));
-                    self.observed.remove(pos);
-                }
-            } else {
-                self.observed
-                    .push((c.path.clone(), c.size, c.modified, poll_now));
+            // 文件一被发现即加入待安装，不再等待大小稳定，避免延迟导致窗口不弹出。
+            if !self.pending.iter().any(|p| p.path == c.path) {
+                self.pending.push(c.clone());
+                log::append(&format!("发现新插件：{}", c.path.display()));
+                // 出现新候选，恢复自动询问（此前可能被用户取消暂停）。
+                self.auto_review_paused = false;
             }
+            self.notified.push((c.path.clone(), c.modified));
         }
-        // 清理已不存在的观察记录。
-        self.observed.retain(|(p, _, _, _)| p.exists());
 
         self.last_scan = now;
         if self.pending.is_empty() {
@@ -234,6 +212,34 @@ impl AppState {
             Vec::new()
         };
         self.root_fs.start(dirs);
+    }
+
+    /// 把已观察到且大小稳定的文件提升到待安装队列。
+    /// 手动触发嗅探前调用，避免“第一次点击没有候选，第二次才有”的问题。
+    fn promote_observed_to_pending(&mut self) {
+        let poll_now = std::time::Instant::now();
+        let mut promoted = Vec::new();
+        let mut remaining = Vec::new();
+        for (path, size, modified, observed_at) in self.observed.drain(..) {
+            if poll_now.duration_since(observed_at).as_millis() >= 400 {
+                if !self.pending.iter().any(|p| p.path == path) {
+                    promoted.push(Candidate {
+                        path: path.clone(),
+                        source: String::new(),
+                        size,
+                        modified,
+                    });
+                    log::append(&format!("发现新插件：{}", path.display()));
+                }
+                self.notified.push((path, modified));
+            } else {
+                remaining.push((path, size, modified, observed_at));
+            }
+        }
+        self.observed = remaining;
+        if !promoted.is_empty() {
+            self.auto_review_paused = false;
+        }
     }
 }
 
@@ -750,22 +756,12 @@ pub fn run() {
         .build(&mut ui.clear_log_btn)
         .expect("创建清除按钮失败");
 
-    // 主窗口子类化：拦截状态栏作者段 WM_DRAWITEM（原日志框白底逻辑已迁移到 RichEdit）。
-    if let Some(win) = ui.window.handle.hwnd() {
-        unsafe {
-            SetWindowSubclass(win, Some(ui_subclass_proc), 1, 0);
-        }
-    }
-
     // #23 原生分段状态栏：随窗口贴底，分三段显示状态 / 统计 / 作者版本。
     nwg::StatusBar::builder()
         .parent(&ui.window)
         .text("就绪")
         .build(&mut ui.status_bar)
         .expect("创建状态栏失败");
-    if let Some(h) = ui.status_bar.handle.hwnd() {
-        STATUS_BAR_HWND.store(h as usize, Ordering::Relaxed);
-    }
     // 状态栏（deck）字号比正文再小一号，避免底部过于抢眼。
     let mut status_font = nwg::Font::default();
     nwg::Font::builder()
@@ -775,6 +771,25 @@ pub fn run() {
         .expect("创建状态栏字体失败");
     ui.status_bar.set_font(Some(&status_font));
     ui.status_bar.set_min_height(scale_for_dpi(18) as u32);
+
+    // 为状态栏作者段安装 owner-draw 子类化（经典 SetWindowLongPtr 方式，Win7 兼容）。
+    // WM_DRAWITEM 发送给父窗口，所以要子类化主窗口，而不是状态栏本身。
+    // i686 目标下 SetWindowLongPtrW 即 SetWindowLongW，参数为 LONG (i32)。
+    if let Some(win_hwnd) = ui.window.handle.hwnd() {
+        unsafe {
+            let old_proc = SetWindowLongPtrW(
+                win_hwnd,
+                GWLP_WNDPROC,
+                status_subclass_proc as i32,
+            );
+            // 保存原始窗口过程，以便在 WM_DRAWITEM 之外转发
+            ORIGINAL_STATUS_PROC.with(|c| *c.borrow_mut() = Some(old_proc as isize));
+        }
+    }
+    // 保存状态栏句柄，供子类过程识别 WM_DRAWITEM 来源
+    if let Some(status_hwnd) = ui.status_bar.handle.hwnd() {
+        STATUS_BAR_HWND.with(|c| *c.borrow_mut() = Some(status_hwnd));
+    }
 
     // 列表列定义
     for list in [&ui.enabled_list, &ui.disabled_list] {
@@ -1032,40 +1047,6 @@ fn apply_layout(ui: &Ui) {
     }
 }
 
-/// 日志只读文本框的背景刷（进程内复用，不释放）。
-static WHITE_BRUSH: AtomicPtr<winapi::ctypes::c_void> = AtomicPtr::new(std::ptr::null_mut());
-
-fn white_brush() -> HBRUSH {
-    let cached = WHITE_BRUSH.load(Ordering::Relaxed);
-    if !cached.is_null() {
-        return cached as HBRUSH;
-    }
-    let brush = unsafe { CreateSolidBrush(0x00FF_FFFF) };
-    WHITE_BRUSH.store(brush as *mut winapi::ctypes::c_void, Ordering::Relaxed);
-    brush
-}
-
-/// 主窗口子类过程：仅拦截状态栏作者段的 WM_DRAWITEM，用于绘制蓝色下划线超链接。
-/// 原日志文本框只读背景改白的逻辑已迁移到 RichEdit 的 EM_SETBKGNDCOLOR，不再需要此处处理。
-unsafe extern "system" fn ui_subclass_proc(
-    hwnd: HWND,
-    msg: UINT,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    _id: usize,
-    _data: usize,
-) -> isize {
-    if msg == WM_DRAWITEM {
-        let dis = &*(lparam as *const winapi::um::winuser::DRAWITEMSTRUCT);
-        if !dis.hwndItem.is_null() && dis.hwndItem as usize == STATUS_BAR_HWND.load(Ordering::Relaxed)
-        {
-            draw_author_link(dis);
-            return 1;
-        }
-    }
-    DefSubclassProc(hwnd, msg, wparam, lparam)
-}
-
 /// 按系统 DPI 换算像素值（以 96 DPI 为基准），让自建字体与系统默认字体同步缩放。
 fn scale_for_dpi(value: i32) -> i32 {
     unsafe {
@@ -1288,12 +1269,48 @@ fn measure_status_text(ui: &Ui, text: &str) -> i32 {
 }
 
 thread_local! {
+    /// 状态栏原始窗口过程（经典子类化保存）。
+    static ORIGINAL_STATUS_PROC: RefCell<Option<isize>> = RefCell::new(None);
+    /// 状态栏句柄，用于子类过程中识别 WM_DRAWITEM 来源。
+    static STATUS_BAR_HWND: RefCell<Option<HWND>> = RefCell::new(None);
+}
+
+/// 状态栏子类过程：仅拦截作者段的 WM_DRAWITEM，用于绘制蓝色下划线超链接。
+/// 注意：WM_DRAWITEM 发送给父窗口（主窗口），dis.hwndItem 是状态栏句柄，dis.itemID 是分段索引。
+unsafe extern "system" fn status_subclass_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> isize {
+    if msg == WM_DRAWITEM {
+        let dis = &*(lparam as *const winapi::um::winuser::DRAWITEMSTRUCT);
+        // 只处理状态栏的作者段（第 3 段，索引 2）
+        // 验证 hwndItem 是状态栏句柄
+        let status_hwnd = STATUS_BAR_HWND.with(|c| *c.borrow());
+        if let Some(status_hwnd) = status_hwnd {
+            if dis.hwndItem == status_hwnd && dis.itemID == 2 {
+                draw_author_link(dis);
+                return 1;
+            }
+        }
+    }
+    // 转发给原始窗口过程
+    ORIGINAL_STATUS_PROC.with(|c| {
+        if let Some(old_proc) = *c.borrow() {
+            let proc: unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> isize = std::mem::transmute(old_proc);
+            proc(hwnd, msg, wparam, lparam)
+        } else {
+            0
+        }
+    })
+}
+
+thread_local! {
     /// 状态栏作者段当前文字（owner-draw 时由 WM_DRAWITEM 读取）。
     static AUTHOR_LINK_TEXT: RefCell<String> = RefCell::new(String::new());
 }
 
-/// 状态栏作者段的窗口句柄，用于识别 WM_DRAWITEM 来源。
-static STATUS_BAR_HWND: AtomicUsize = AtomicUsize::new(0);
 /// 作者段的下划线字体（进程内复用，不释放）。
 static LINK_FONT: AtomicPtr<winapi::ctypes::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -1420,12 +1437,15 @@ fn on_event(
         // 还原会触发 OnResize；最大化/最小化单独触发，确保布局重算。
         nwg::Event::OnResize if handle == ui.window.handle => {
             apply_layout(ui);
+            update_status_bar_text(ui, state);
         }
         nwg::Event::OnWindowMaximize if handle == ui.window.handle => {
             apply_layout(ui);
+            update_status_bar_text(ui, state);
         }
         nwg::Event::OnWindowMinimize if handle == ui.window.handle => {
             apply_layout(ui);
+            update_status_bar_text(ui, state);
         }
         nwg::Event::OnMinMaxInfo => {
             if let nwg::EventData::OnMinMaxInfo(mmi) = evt_data {
@@ -1539,8 +1559,10 @@ fn on_event(
         // 顶部菜单栏 - 工具(T)
         // 无待安装时=手动全量嗅探；有待安装时=查看。
         nwg::Event::OnMenuItemSelected if handle == ui.mi_sniff.handle => {
-            if state.borrow().pending.is_empty() {
-                let mut st = state.borrow_mut();
+            let mut st = state.borrow_mut();
+            // 先把已观察稳定的文件提升到待安装，避免“第一次点击无候选，第二次才有”。
+            st.promote_observed_to_pending();
+            if st.pending.is_empty() {
                 st.last_scan = 0;
                 st.poll();
                 st.status = "已重新嗅探".to_string();
@@ -1548,6 +1570,7 @@ fn on_event(
                 refresh_ui(ui, &state.borrow());
                 maybe_auto_review(ui, state);
             } else {
+                drop(st);
                 review_pending(ui, state);
             }
         }
@@ -1835,6 +1858,36 @@ fn set_status(state: &Rc<RefCell<AppState>>, text: &str) {
     state.borrow_mut().status = text.to_owned();
 }
 
+/// 仅更新状态栏文本（resize/maximize/minimize 后调用，不重绘列表）。
+fn update_status_bar_text(ui: &Ui, state: &Rc<RefCell<AppState>>) {
+    let st = state.borrow();
+    let conflicts = st
+        .enabled
+        .iter()
+        .filter(|p| p.state == State::Conflict)
+        .count();
+
+    let status = if st.root.as_os_str().is_empty() {
+        "还没有选择魔兽目录，请点击右上角「选择目录...」".to_string()
+    } else {
+        st.status.clone()
+    };
+
+    let stats_text = format!(
+        "已加载 {} | 禁用 {} | 冲突 {} | 屏蔽 {} 条",
+        st.enabled.len(),
+        st.disabled.len(),
+        conflicts,
+        st.config.blocked.len()
+    );
+    let author_text = format!("@Eliwii_Keeya  v{}", APP_VERSION);
+
+    ui.status_bar
+        .set_text(0, if status.is_empty() { "就绪" } else { &status });
+    ui.status_bar.set_text(1, &stats_text);
+    set_author_link(ui, &author_text);
+}
+
 fn refresh_ui(ui: &Ui, st: &AppState) {
     ui.path_label
         .set_text(&format!("魔兽目录：{}", st.root.display()));
@@ -1867,6 +1920,7 @@ fn refresh_ui(ui: &Ui, st: &AppState) {
         st.config.blocked.len()
     );
     let author_text = format!("@Eliwii_Keeya  v{}", APP_VERSION);
+
     ui.status_bar
         .set_text(0, if status.is_empty() { "就绪" } else { &status });
     ui.status_bar.set_text(1, &stats_text);
@@ -1877,9 +1931,9 @@ fn refresh_ui(ui: &Ui, st: &AppState) {
         .set(measure_status_text(ui, &stats_text).max(80));
     ui.status_author_w
         .set(measure_status_text(ui, &author_text).max(80));
+
     let (cw, _) = ui.window.size();
     set_status_parts(ui, cw as i32);
-
 
     refresh_log(ui);
 }
@@ -3953,7 +4007,7 @@ impl DropSource {
 }
 
 unsafe extern "system" fn ds_query_interface(
-    this: *mut std::ffi::c_void,
+    _this: *mut std::ffi::c_void,
     iid: *const GUID,
     ppv: *mut *mut std::ffi::c_void,
 ) -> HRESULT {
@@ -3962,8 +4016,8 @@ unsafe extern "system" fn ds_query_interface(
     }
     let iid = &*iid;
     if IsEqualGUID(iid, &IID_IUnknown_val) || IsEqualGUID(iid, &IID_IDropSource_val) {
-        *ppv = this;
-        let src = unsafe { &mut *(this as *mut DropSource) };
+        *ppv = _this;
+        let src = unsafe { &mut *(_this as *mut DropSource) };
         src.ref_count.set(1);
         S_OK
     } else {
@@ -3971,25 +4025,25 @@ unsafe extern "system" fn ds_query_interface(
     }
 }
 
-unsafe extern "system" fn ds_add_ref(this: *mut std::ffi::c_void) -> ULONG {
-    let src = unsafe { &mut *(this as *mut DropSource) };
+unsafe extern "system" fn ds_add_ref(_this: *mut std::ffi::c_void) -> ULONG {
+    let src = unsafe { &mut *(_this as *mut DropSource) };
     let count = src.ref_count.get() + 1;
     src.ref_count.set(count);
     count
 }
 
-unsafe extern "system" fn ds_release(this: *mut std::ffi::c_void) -> ULONG {
-    let src = unsafe { &mut *(this as *mut DropSource) };
+unsafe extern "system" fn ds_release(_this: *mut std::ffi::c_void) -> ULONG {
+    let src = unsafe { &mut *(_this as *mut DropSource) };
     let count = src.ref_count.get() - 1;
     src.ref_count.set(count);
     if count == 0 {
-        unsafe { drop(Box::from_raw(this as *mut DropSource)) };
+        unsafe { drop(Box::from_raw(_this as *mut DropSource)) };
     }
     count
 }
 
 unsafe extern "system" fn ds_query_continue_drag(
-    this: *mut std::ffi::c_void,
+    _this: *mut std::ffi::c_void,
     f_escape_pressed: BOOL,
     grf_key_state: DWORD,
 ) -> HRESULT {
@@ -4005,10 +4059,9 @@ unsafe extern "system" fn ds_query_continue_drag(
 }
 
 unsafe extern "system" fn ds_give_feedback(
-    this: *mut std::ffi::c_void,
-    dw_effect: DWORD,
+    _this: *mut std::ffi::c_void,
+    _dw_effect: DWORD,
 ) -> HRESULT {
-    let _ = (this, dw_effect);
     DRAGDROP_S_USEDEFAULTCURSORS
 }
 
@@ -4050,7 +4103,7 @@ impl DataObject {
 }
 
 unsafe extern "system" fn do_query_interface(
-    this: *mut std::ffi::c_void,
+    _this: *mut std::ffi::c_void,
     iid: *const GUID,
     ppv: *mut *mut std::ffi::c_void,
 ) -> HRESULT {
@@ -4059,8 +4112,8 @@ unsafe extern "system" fn do_query_interface(
     }
     let iid = &*iid;
     if IsEqualGUID(iid, &IID_IUnknown_val) || IsEqualGUID(iid, &IID_IDataObject_val) {
-        *ppv = this;
-        let obj = unsafe { &mut *(this as *mut DataObject) };
+        *ppv = _this;
+        let obj = unsafe { &mut *(_this as *mut DataObject) };
         obj.ref_count.set(1);
         S_OK
     } else {
@@ -4068,28 +4121,28 @@ unsafe extern "system" fn do_query_interface(
     }
 }
 
-unsafe extern "system" fn do_add_ref(this: *mut std::ffi::c_void) -> ULONG {
-    let obj = unsafe { &mut *(this as *mut DataObject) };
+unsafe extern "system" fn do_add_ref(_this: *mut std::ffi::c_void) -> ULONG {
+    let obj = unsafe { &mut *(_this as *mut DataObject) };
     let count = obj.ref_count.get() + 1;
     obj.ref_count.set(count);
     count
 }
 
-unsafe extern "system" fn do_release(this: *mut std::ffi::c_void) -> ULONG {
-    let obj = unsafe { &mut *(this as *mut DataObject) };
+unsafe extern "system" fn do_release(_this: *mut std::ffi::c_void) -> ULONG {
+    let obj = unsafe { &mut *(_this as *mut DataObject) };
     let count = obj.ref_count.get() - 1;
     obj.ref_count.set(count);
     if count == 0 {
         if let Some(h) = obj.hglobal.take() {
             GlobalFree(h);
         }
-        unsafe { drop(Box::from_raw(this as *mut DataObject)) };
+        unsafe { drop(Box::from_raw(_this as *mut DataObject)) };
     }
     count
 }
 
 unsafe extern "system" fn do_get_data(
-    this: *mut std::ffi::c_void,
+    _this: *mut std::ffi::c_void,
     pFormatetcIn: *mut FORMATETC,
     pMedium: *mut STGMEDIUM,
 ) -> HRESULT {
@@ -4100,7 +4153,7 @@ unsafe extern "system" fn do_get_data(
     if fmt.cfFormat != CF_HDROP_VALUE || fmt.tymed != TYMED_HGLOBAL {
         return 0x80040064u32 as i32; // DATA_E_FORMATETC
     }
-    let obj = &mut *(this as *mut DataObject);
+    let obj = &mut *(_this as *mut DataObject);
     if let Some(h) = obj.hglobal.take() {
         let mut u_box = Box::new(std::mem::zeroed::<STGMEDIUM_u>());
         let u_ptr = Box::into_raw(u_box);
