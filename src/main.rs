@@ -14,6 +14,9 @@ mod ui;
 mod watcher;
 mod clipboard;
 
+// 引用库目标，确保 build.rs 通过 winres 注入的 Win32 资源链接指令随 rlib 传播到二进制。
+use war3_plugin_manager as _;
+
 use winapi::shared::minwindef::DWORD;
 use winapi::shared::windef::HWND;
 use winapi::um::errhandlingapi::GetLastError;
