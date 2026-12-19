@@ -106,6 +106,11 @@ struct AppState {
     auto_review_paused: bool,
     /// 已提示过的候选（路径 + 修改时间），避免扫描窗口重叠导致重复弹窗。
     notified: Vec<(PathBuf, i64)>,
+    /// 自动嗅探已见过的文件基线（路径 + 修改时间），用于发现新增/改名文件。
+    /// 与 `notified` 分开：首次扫描会静默登记历史文件，但手动嗅探仍需能扫出它们。
+    known: Vec<(PathBuf, i64)>,
+    /// 是否已完成首次目录扫描（首次扫描时静默登记已存在的历史文件）。
+    known_initialized: bool,
 }
 
 impl AppState {
@@ -130,6 +135,8 @@ impl AppState {
             first_run_pending: false,
             auto_review_paused: false,
             notified: Vec::new(),
+            known: Vec::new(),
+            known_initialized: false,
         }
     }
 
@@ -159,16 +166,48 @@ impl AppState {
     }
 
     fn poll(&mut self) -> usize {
+        self.poll_inner(false)
+    }
+
+    /// 手动嗅探（工具 → 嗅探插件）：不受历史基线限制，扫描所有未忽略且未安装的插件。
+    fn poll_manual(&mut self) -> usize {
+        self.poll_inner(true)
+    }
+
+    fn poll_inner(&mut self, manual: bool) -> usize {
         // 文件删除/移动/重命名后先清理失效的忽略记录，再扫描新文件。
         self.prune_stale_ignored();
+        // 已消失文件的登记记录一并清掉，保证同名文件重新出现时能再次被发现。
+        self.notified.retain(|(p, _)| p.exists());
+        self.known.retain(|(p, _)| p.exists());
         let now = config::now_unix();
-        // 回拨 3 秒，避免文件修改时间的秒级取整漏掉“同一秒内下载完成”的文件；
-        // 重复发现由 pending 去重 + notified 记录过滤。
+        // 回拨 3 秒用于判断“启动后首轮扫描”哪些是历史文件。
         let since = self.last_scan.saturating_sub(3);
-        let found = watcher::scan(&self.config, &self.root, since);
-        let had_new = !found.is_empty();
+        // 扫描全部匹配文件而非只看修改时间晚于 since 的文件：
+        // 资源管理器右键新建后延迟改名、复制模板等场景下修改时间可能早于上次扫描，
+        // 只按时间过滤会永久漏检；这里改由 known 集合判断是否为首次见到。
+        let found = watcher::scan_all(&self.config, &self.root);
+        let first_pass = !self.known_initialized;
+        self.known_initialized = true;
+        let mut had_new = false;
 
         for c in found {
+            let already_known = self
+                .known
+                .iter()
+                .any(|(p, m)| p == &c.path && *m == c.modified);
+            if !already_known {
+                // 首次自动扫描时，早于起始时间的历史文件只静默登记到基线，不弹窗打扰。
+                if !manual && first_pass && c.modified <= since {
+                    had_new = true;
+                    self.known.push((c.path.clone(), c.modified));
+                    continue;
+                }
+                self.known.push((c.path.clone(), c.modified));
+            } else if !manual {
+                continue;
+            }
+
             let already_notified = self
                 .notified
                 .iter()
@@ -179,7 +218,8 @@ impl AppState {
 
             // 直接加入待安装：现代下载器下载未完成时使用临时扩展名
             //（.crdownload/.tmp/.part/.downloading），完成后原子改名为目标扩展名。
-            // 扩展名过滤已在 watcher::scan 中完成，此处无需额外 400ms 稳定性检查。
+            // 扩展名过滤已在 watcher::scan_all 中完成，此处无需额外 400ms 稳定性检查。
+            had_new = true;
             if !self.pending.iter().any(|p| p.path == c.path) {
                 self.pending.push(c.clone());
                 log::append(&format!("发现新插件：{}", c.path.display()));
@@ -1558,9 +1598,9 @@ fn on_event(
         // 无待安装时=手动全量嗅探；有待安装时=先补扫描再查看。
         nwg::Event::OnMenuItemSelected if handle == ui.mi_sniff.handle => {
             let mut st = state.borrow_mut();
-            // 始终先补扫描，捡起心跳尚未捡起的新文件。
+            // 始终先补扫描，捡起心跳尚未捡起的新文件；手动嗅探不受历史基线限制。
             st.last_scan = 0;
-            st.poll();
+            st.poll_manual();
             if st.pending.is_empty() {
                 st.status = "已重新嗅探".to_string();
                 drop(st);

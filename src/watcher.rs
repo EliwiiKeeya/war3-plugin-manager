@@ -124,8 +124,14 @@ pub fn prune_ignored_sources(config: &mut Config) -> bool {
     config.ignored_sources.len() != before
 }
 
-/// 扫描嗅探目录里晚于 `since` 的插件文件。
-pub fn scan(config: &Config, root: &Path, since: i64) -> Vec<Candidate> {
+/// 扫描嗅探目录里全部命中规则的插件文件（不按修改时间过滤）。
+///
+/// 目录变更通知只能说明“目录变了”，无法覆盖这些情况：
+/// - 资源管理器右键新建文件后过几秒才改名成 `.asi`，改名不会更新修改时间；
+/// - 从模板复制或从别处移入的文件保留旧修改时间。
+///
+/// 因此这里返回全部候选，由调用方结合自己已知的文件集合判断哪些是新增。
+pub fn scan_all(config: &Config, root: &Path) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
 
     for pattern in &config.watch_roots {
@@ -162,10 +168,6 @@ pub fn scan(config: &Config, root: &Path, since: i64) -> Vec<Candidate> {
                 }
 
                 let modified = modified_unix(&path);
-                if modified <= since {
-                    continue;
-                }
-
                 let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
 
                 // 魔兽目录已有同名同大小文件，视为已安装
@@ -194,6 +196,13 @@ pub fn scan(config: &Config, root: &Path, since: i64) -> Vec<Candidate> {
     }
 
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
+/// 扫描嗅探目录里晚于 `since` 的插件文件（按修改时间过滤的旧接口）。
+pub fn scan(config: &Config, root: &Path, since: i64) -> Vec<Candidate> {
+    let mut out = scan_all(config, root);
+    out.retain(|c| c.modified > since);
     out
 }
 
@@ -259,6 +268,25 @@ mod tests {
 
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path.file_name().unwrap(), "new.asi");
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&game).ok();
+    }
+
+    #[test]
+    fn scan_all_keeps_old_mtime_files() {
+        let dir = temp_dir("scan-all");
+        let now = SystemTime::now();
+        write_at(&dir.join("old.asi"), b"old", now - Duration::from_secs(3600));
+
+        let game = temp_dir("game-empty");
+        let since = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 - 60;
+        // 旧接口按修改时间过滤，会漏掉保留旧时间的文件。
+        assert!(scan(&cfg(&dir), &game, since).is_empty());
+        // scan_all 不按时间过滤，交给调用方的已知集合判定新增。
+        let all = scan_all(&cfg(&dir), &game);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].path.file_name().unwrap(), "old.asi");
 
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&game).ok();
