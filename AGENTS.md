@@ -124,13 +124,19 @@
 
 ## Skill 集成（必要事项）
 
-工作区技能目录 `skills/` 通过符号链接集成到框架配置 `.opencode/skills/` 中，供 AI Agent 在相关任务中自动加载使用。
+工作区技能目录 `skills/` 为各框架技能的真实源目录。各 Agent 框架可按自身配置方式，将 `skills/` 下的子目录集成到框架的技能目录中（如符号链接、拷贝或配置指向），以便在相关任务中自动加载使用。
 
-| Skill ID | 源目录 | 符号链接 | 适用场景 |
-|----------|--------|----------|----------|
-| `win32-resource-embedding` | `skills/win32-resource-embedding/` | `.opencode/skills/win32-resource-embedding` → `skills/win32-resource-embedding/` | Win32 资源嵌入、Win7 虚拟机验证、nwg UI 布局/DPI/菜单、cua-driver 连续交互序列、release 构建 |
-| `rust-workspace-coding` | `skills/rust-workspace-coding/` | `.opencode/skills/rust-workspace-coding` → `skills/rust-workspace-coding/` | 工作区 Rust 编码约束、目标平台 `i686-pc-windows-msvc`、构建/测试命令、提交边界、lint 警告处理 |
-| `workspace-management` | `skills/workspace-management/` | `.opencode/skills/workspace-management` → `skills/workspace-management/` | 工作区目录结构、ST 用例归档整改、Git 提交溯源与恢复手段 |
+| Skill ID | 源目录 | 适用场景 |
+|----------|--------|----------|
+| `win32-resource-embedding` | `skills/win32-resource-embedding/` | Win32 资源嵌入、Win7 虚拟机验证、nwg UI 布局/DPI/菜单、cua-driver 连续交互序列、release 构建 |
+| `rust-workspace-coding` | `skills/rust-workspace-coding/` | 工作区 Rust 编码约束、目标平台 `i686-pc-windows-msvc`、构建/测试命令、提交边界、lint 警告处理 |
+| `workspace-management` | `skills/workspace-management/` | 工作区目录结构、ST 用例归档整改、Git 提交溯源与恢复手段 |
+
+各框架自行适配示例（以 opencode 为例）：
+
+```text
+.opencode/skills/<skill-id>  →  skills/<skill-id>/
+```
 
 使用约定：
 - 仅在与 skill 描述相匹配的任务中调用对应 skill；后端纯业务逻辑改动（如嗅探、配置、日志）不使用 `win32-resource-embedding`。
