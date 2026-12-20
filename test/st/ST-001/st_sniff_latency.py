@@ -490,7 +490,7 @@ def safe_unlink(path: Path) -> None:
 
 
 def project_root() -> Path:
-    # 脚本位于 <repo>/test/st/sniff/
+    # 脚本位于 <repo>/test/st/ST-001/
     return Path(__file__).resolve().parents[3]
 
 

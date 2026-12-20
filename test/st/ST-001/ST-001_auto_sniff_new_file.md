@@ -3,7 +3,7 @@
 ## 测试脚本 (PowerShell + cua-driver)
 
 ```powershell
-# test/st/sniff/ST-001_auto_sniff_new_file.ps1
+# test/st/ST-001/ST-001_auto_sniff_new_file.ps1
 
 param(
     [string]$ExePath = "target\i686-pc-windows-msvc\release\War3PluginManager.exe",

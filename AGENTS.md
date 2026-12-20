@@ -103,7 +103,7 @@
 
 ### 集成测试
 - 集成测试文件位于 `test/` 目录，通过 `cargo test --test <测试名>` 运行。
-- ST 手工用例归档在 `test/st/`，按功能类别放在对应子目录（如 `test/st/sniff/`）。
+- ST 手工用例归档在 `test/st/`，每个用例独立文件夹（如 `test/st/ST-001/`）。
 - 测试依赖（`notify`、`windows` 等）仅声明在 `[dev-dependencies]`，不进入生产构建产物。
 - 测试只调用 `src/lib.rs` 暴露的 `pub` 接口，不依赖 `main.rs` 私有实现。
 - 测试辅助代码（窗口钩子、带超时等待等）与生产代码分离，不参与 release 构建。
@@ -130,6 +130,7 @@
 |----------|--------|----------|----------|
 | `win32-resource-embedding` | `skills/win32-resource-embedding/` | `.opencode/skills/win32-resource-embedding` → `skills/win32-resource-embedding/` | Win32 资源嵌入、Win7 虚拟机验证、nwg UI 布局/DPI/菜单、cua-driver 连续交互序列、release 构建 |
 | `rust-workspace-coding` | `skills/rust-workspace-coding/` | `.opencode/skills/rust-workspace-coding` → `skills/rust-workspace-coding/` | 工作区 Rust 编码约束、目标平台 `i686-pc-windows-msvc`、构建/测试命令、提交边界、lint 警告处理 |
+| `workspace-management` | `skills/workspace-management/` | `.opencode/skills/workspace-management` → `skills/workspace-management/` | 工作区目录结构、ST 用例归档整改、Git 提交溯源与恢复手段 |
 
 使用约定：
 - 仅在与 skill 描述相匹配的任务中调用对应 skill；后端纯业务逻辑改动（如嗅探、配置、日志）不使用 `win32-resource-embedding`。
