@@ -3,37 +3,29 @@
 ```
 test/st/
 ├── README.md                      # 总览、命名规范、运行方式
-├── sniff/                         # 嗅探相关用例
-│   ├── ST-001_auto_sniff_new_file.md      # 自动嗅探：下载目录新增插件文件
-│   ├── ST-002_manual_sniff_button.md      # 手动嗅探：点击"工具→嗅探插件"
-│   ├── ST-003_sniff_extension_filter.md   # 嗅探扩展名过滤
-│   ├── ST-004_sniff_ignored_sources.md    # 忽略源不再提示
-│   ├── ST-005_sniff_ask_on_sniff.md       # 选项"嗅探询问"开关
-│   ├── ST-006_sniff_downloading_file.md   # 下载中文件不触发（现依赖扩展名过滤）
-│   ├── ST-007_sniff_multiple_files.md     # 批量下载多个插件
-│   ├── ST-008_sniff_cross_dirs.md         # 多个监听目录
-│   ├── ST-009_sniff_sequential_new_files.md # 手动嗅探连续发现新插件
-│   └── ST-010_sniff_popup_dedup_ignore_auto_switch.md # 弹窗去重/忽略清理/自动嗅探开关
-├── enable_disable/                # 启用/禁用操作
-├── install/                       # 安装/拖入/粘贴
-├── delete/                        # 删除/回收站/永久删除
-├── blocked/                       # 屏蔽管理
-├── window/                        # 窗口位置/尺寸/跨显示器
-├── config/                        # 配置文件/持久化
-└── utils/                         # 共享测试工具、fixtures
+├── ST-001/                        # 自动嗅探：下载目录新增插件文件
+│   ├── ST-001_auto_sniff_new_file.md
+│   └── st_sniff_latency.py        # 自动嗅探延迟测量脚本
+├── ST-002/                        # 手动嗅探连续发现新插件
+│   ├── ST-002_sniff_sequential_new_files.md
+│   └── st_monitor_debug.py        # 窗口事件监控调试脚本
+├── ST-003/                        # 嗅探弹窗去重、忽略清理与自动嗅探开关
+│   └── ST-003_sniff_popup_dedup_ignore_auto_switch.md
+└── ST-004/                        # 撤销启停后屏蔽状态异常回归
+    └── ST-004_undo_blocked_state.md
 ```
 
 ## 命名规范
-- `ST-<三位序号>_<功能点>_<场景>.md`
+- 目录：`ST-<三位序号>/`
+- 用例文件：`ST-<三位序号>_<功能点>_<场景>.md`
+- 脚本：与用例对应，放入同一目录
 - 每个用例包含：前置条件、操作步骤、预期结果、验证点、清理
 
 ## 运行方式
 ```powershell
 # 1. 启动应用（调试版或发布版）
-# 2. 运行单个用例脚本
-pwsh test/st/sniff/ST-001_auto_sniff_new_file.ps1
-
-# 3. 或通过 cua-driver Python/JS 脚本驱动
+# 2. 查看对应用例目录下的 .md 文件，按手动清单或脚本执行
+# 3. 如需自动化，可通过 cua-driver Python/JS 脚本驱动
 ```
 
 ## 测试数据隔离
