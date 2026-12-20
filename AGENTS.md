@@ -121,3 +121,17 @@
 - 工具调用后的结果解读也用中文，不要中英混杂。
 - 代码、命令、文件路径、报错原文保持原样，不要翻译。
 - 如果某段内容没有合适的中文表达，保留英文术语并在括号内补充中文说明。
+
+## Skill 集成（必要事项）
+
+工作区技能目录 `skills/` 通过符号链接集成到框架配置 `.opencode/skills/` 中，供 AI Agent 在相关任务中自动加载使用。
+
+| Skill ID | 源目录 | 符号链接 | 适用场景 |
+|----------|--------|----------|----------|
+| `win32-resource-embedding` | `skills/win32-resource-embedding/` | `.opencode/skills/win32-resource-embedding` → `skills/win32-resource-embedding/` | Win32 资源嵌入、Win7 虚拟机验证、nwg UI 布局/DPI/菜单、cua-driver 连续交互序列、release 构建 |
+| `rust-workspace-coding` | `skills/rust-workspace-coding/` | `.opencode/skills/rust-workspace-coding` → `skills/rust-workspace-coding/` | 工作区 Rust 编码约束、目标平台 `i686-pc-windows-msvc`、构建/测试命令、提交边界、lint 警告处理 |
+
+使用约定：
+- 仅在与 skill 描述相匹配的任务中调用对应 skill；后端纯业务逻辑改动（如嗅探、配置、日志）不使用 `win32-resource-embedding`。
+- skill 中的约束（不修改 `build.rs`/`rust-toolchain.toml`/`.cargo/config.toml`、目标平台固定、`i686-pc-windows-msvc`、Win7 兼容等）与 AGENTS.md 项目约定保持一致，以 skill 中更具体的约束为准。
+- 提交时只包含与当前任务相关的文件，不得将 `.opencode/`、`skills/` 中的符号链接或 skill 内容一并提交入库，除非 skill 本身为当前任务新增。
