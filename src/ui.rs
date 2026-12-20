@@ -3953,19 +3953,19 @@ extern "system" {
 }
 
 // COM GUID 常量
-const IID_IUnknown_val: GUID = GUID {
+const IID_IUNKNOWN_VAL: GUID = GUID {
     Data1: 0x00000000,
     Data2: 0,
     Data3: 0,
     Data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
 };
-const IID_IDataObject_val: GUID = GUID {
+const IID_IDATAOBJECT_VAL: GUID = GUID {
     Data1: 0x0000010E,
     Data2: 0,
     Data3: 0,
     Data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
 };
-const IID_IDropSource_val: GUID = GUID {
+const IID_IDROPSOURCE_VAL: GUID = GUID {
     Data1: 0x00000121,
     Data2: 0,
     Data3: 0,
@@ -4087,7 +4087,7 @@ unsafe extern "system" fn ds_query_interface(
         return E_NOINTERFACE;
     }
     let iid = &*iid;
-    if IsEqualGUID(iid, &IID_IUnknown_val) || IsEqualGUID(iid, &IID_IDropSource_val) {
+    if IsEqualGUID(iid, &IID_IUNKNOWN_VAL) || IsEqualGUID(iid, &IID_IDROPSOURCE_VAL) {
         *ppv = _this;
         let src = unsafe { &mut *(_this as *mut DropSource) };
         src.ref_count.set(1);
@@ -4183,7 +4183,7 @@ unsafe extern "system" fn do_query_interface(
         return E_NOINTERFACE;
     }
     let iid = &*iid;
-    if IsEqualGUID(iid, &IID_IUnknown_val) || IsEqualGUID(iid, &IID_IDataObject_val) {
+    if IsEqualGUID(iid, &IID_IUNKNOWN_VAL) || IsEqualGUID(iid, &IID_IDATAOBJECT_VAL) {
         *ppv = _this;
         let obj = unsafe { &mut *(_this as *mut DataObject) };
         obj.ref_count.set(1);
